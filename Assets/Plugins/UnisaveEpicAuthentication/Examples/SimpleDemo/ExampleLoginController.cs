@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections;
 using Epic.OnlineServices;
 using Epic.OnlineServices.Auth;
 using Epic.OnlineServices.Platform;
@@ -15,6 +14,7 @@ namespace Unisave.EpicAuthentication.Examples.SimpleDemo
         public TMP_Text guideText;
 
         private BasicEOSSDKComponent sdkComponent;
+        private object activeLogin;
         
         void Start()
         {
@@ -35,62 +35,88 @@ namespace Unisave.EpicAuthentication.Examples.SimpleDemo
 
         async void OnLoginClick()
         {
-            loginButton.interactable = false;
-            guideText.text = "";
-
-            // get the Epic SDK PlatformInterface instance
-            guideText.text += "Getting platform interface...\n";
-            PlatformInterface platform = sdkComponent.PlatformInterface;
-            if (platform == null)
-            {
-                guideText.text +=
-                    "ERROR: Platform interface has failed to initialize.\n" +
-                    "Check the console for more info.\n";
+            if (!isActiveAndEnabled || activeLogin != null || !loginButton.interactable)
                 return;
-            }
-            
-            // login EOS via the Auth interface
-            guideText.text += "Logging EOS in via Auth interface...\n";
-            LoginCallbackInfo info = await sdkComponent.AuthLogin(
-                authToolHost: "localhost:6547",
-                authToolCredentialName: "me"
-            );
 
-            if (info.ResultCode == Result.Success)
+            // Ignore completions from a previous activation of the demo.
+            object attempt = new object();
+            activeLogin = attempt;
+            loginButton.interactable = false;
+            guideText.text = "Getting platform interface...\n";
+
+            try
             {
+                PlatformInterface platform = sdkComponent.PlatformInterface;
+                if (platform == null)
+                {
+                    guideText.text +=
+                        "ERROR: Platform interface has failed to initialize.\n" +
+                        "Check the console for more info.\n";
+                    return;
+                }
+
+                guideText.text += "Logging EOS in via Auth interface...\n";
+                LoginCallbackInfo info = await sdkComponent.AuthLogin(
+                    authToolHost: "localhost:6547",
+                    authToolCredentialName: "me"
+                );
+                if (activeLogin != attempt)
+                    return;
+
+                if (info.ResultCode != Result.Success)
+                {
+                    guideText.text += $"ERROR: EOS Auth login failed: {info.ResultCode}\n";
+                    return;
+                }
                 guideText.text +=
                     $"Done. Your EpicAccountId is: {sdkComponent.EpicAccountId}\n";
-            }
-            else
-            {
-                guideText.text +=
-                    $"ERROR: Auth EOS login failed: {info.ResultCode}\n";
-                return;
-            }
-            
-            // login EOS via Connect interface
-            guideText.text += "Logging EOS in via Connect interface...\n";
-            Result connectResult = await sdkComponent.ConnectLoginOrRegister();
 
-            if (connectResult == Result.Success)
-            {
+                guideText.text += "Logging EOS in via Connect interface...\n";
+                Result connectResult = await sdkComponent.ConnectLoginOrRegister();
+                if (activeLogin != attempt)
+                    return;
+
+                if (connectResult != Result.Success)
+                {
+                    guideText.text += $"ERROR: EOS Connect login failed: {connectResult}\n";
+                    return;
+                }
                 guideText.text +=
                     $"Done. Your ProductUserId is: {sdkComponent.ProductUserId}\n";
-            }
-            else
-            {
-                guideText.text +=
-                    $"ERROR: Auth EOS login failed: {connectResult}\n";
-                return;
-            }
 
-            // call the UnisaveEpicAuthentication code
-            guideText.text += "Logging into Unisave using the Epic user session...\n";
-            EpicLoginResponse response = await this.LoginUnisaveViaEpic(platform);
-            guideText.text += $"Done. Your Unisave player ID is: {response.PlayerId}\n";
-            
-            // done, now this session is logged-in in unisave 
-            guideText.text += "\n<b>Success!</b>\n";
+                guideText.text += "Logging into Unisave using the Epic user session...\n";
+                EpicLoginResponse response = await this.LoginUnisaveViaEpic(platform);
+                if (activeLogin != attempt)
+                    return;
+
+                guideText.text += $"Done. Your Unisave player ID is: {response.PlayerId}\n";
+                guideText.text += "\n<b>Success!</b>\n";
+                activeLogin = null;
+            }
+            catch (Exception e)
+            {
+                if (activeLogin == attempt)
+                    guideText.text += $"ERROR: Epic login failed: {e.GetType().Name}\n";
+            }
+            finally
+            {
+                if (activeLogin == attempt)
+                    ResetLogin();
+            }
+        }
+
+        void OnDisable()
+        {
+            // Unisave may skip the continuation when this component is disabled.
+            if (activeLogin != null)
+                ResetLogin();
+        }
+
+        private void ResetLogin()
+        {
+            activeLogin = null;
+            if (loginButton != null)
+                loginButton.interactable = true;
         }
     }
 }
