@@ -104,11 +104,18 @@ namespace Unisave.EpicAuthentication
             #if UNITY_EDITOR
             if (libraryPointer != IntPtr.Zero)
             {
-                Bindings.Unhook();
-
-                // Free until the module ref count is 0
-                while (FreeLibrary(libraryPointer) != 0) { }
+                // This component owns exactly one LoadLibrary reference.
+                IntPtr handle = libraryPointer;
                 libraryPointer = IntPtr.Zero;
+                try
+                {
+                    Bindings.Unhook();
+                }
+                finally
+                {
+                    if (FreeLibrary(handle) == 0)
+                        Debug.LogWarning("Failed to release the EOS SDK library.");
+                }
             }
             #endif
         }
@@ -190,7 +197,7 @@ namespace Unisave.EpicAuthentication
             if (PlatformInterface == null)
                 return;
             
-            platformTickTimer += Time.deltaTime;
+            platformTickTimer += Time.unscaledDeltaTime;
             if (platformTickTimer >= PlatformTickInterval)
             {
                 platformTickTimer = 0;
@@ -202,6 +209,7 @@ namespace Unisave.EpicAuthentication
         {
             if (PlatformInterface != null)
             {
+                StopRefreshingConnectLogin();
                 PlatformInterface.Release();
                 PlatformInterface = null;
                 PlatformInterface.Shutdown();
@@ -344,7 +352,7 @@ namespace Unisave.EpicAuthentication
         {
             const string prefix = "-AUTH_PASSWORD=";
             string[] args = Environment.GetCommandLineArgs();
-            string arg = args.FirstOrDefault(arg => arg.StartsWith(prefix));
+            string arg = args.FirstOrDefault(value => value.StartsWith(prefix));
             return arg?.Substring(prefix.Length);
         }
         
@@ -430,24 +438,29 @@ namespace Unisave.EpicAuthentication
                     "is nobody logged in via Auth."
                 );
             
-            TaskCompletionSource<Epic.OnlineServices.Connect.LoginCallbackInfo> tcs
-                = new TaskCompletionSource<Epic.OnlineServices.Connect.LoginCallbackInfo>();
-            
             AuthInterface auth = PlatformInterface.GetAuthInterface();
-            ConnectInterface connect = PlatformInterface.GetConnectInterface();
-            
             var copyOptions = new Epic.OnlineServices.Auth.CopyIdTokenOptions() {
                 AccountId = EpicAccountId
             };
-            auth.CopyIdToken(
+            Result copyResult = auth.CopyIdToken(
                 ref copyOptions,
                 out Epic.OnlineServices.Auth.IdToken? idToken
             );
 
+            if (copyResult != Result.Success ||
+                string.IsNullOrEmpty(idToken?.JsonWebToken?.ToString()))
+            {
+                return Task.FromResult(new Epic.OnlineServices.Connect.LoginCallbackInfo {
+                    ResultCode = copyResult == Result.Success ? Result.InvalidAuth : copyResult
+                });
+            }
+
+            var tcs = new TaskCompletionSource<Epic.OnlineServices.Connect.LoginCallbackInfo>();
+            ConnectInterface connect = PlatformInterface.GetConnectInterface();
             var loginOptions = new Epic.OnlineServices.Connect.LoginOptions() {
                 Credentials = new Epic.OnlineServices.Connect.Credentials() {
                     Type = ExternalCredentialType.EpicIdToken,
-                    Token = idToken?.JsonWebToken
+                    Token = idToken.Value.JsonWebToken
                 }
             };
             connect.Login(
@@ -479,7 +492,7 @@ namespace Unisave.EpicAuthentication
             var loginInfo = await ConnectLoginViaAuth();
             
             // if there is no user, try to create one
-            if (loginInfo.ResultCode == Result.InvalidUser)
+            if (loginInfo.ResultCode == Result.InvalidUser && loginInfo.ContinuanceToken != null)
             {
                 // create new user
                 CreateUserCallbackInfo createInfo = await ConnectCreateProductUser(
